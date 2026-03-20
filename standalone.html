@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ZenMark Standalone - Trình soạn thảo Markdown</title>
+    <!-- Tailwind CSS Play CDN with Typography plugin -->
+    <script src="https://cdn.tailwindcss.com?plugins=typography"></script>
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono&display=swap" rel="stylesheet">
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- Marked.js for Markdown -->
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    
+    <!-- Firebase SDK -->
+    <script type="module">
+        import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+        import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
+        import { getFirestore, doc, setDoc, getDoc, onSnapshot, collection, query, where } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+
+        window.FirebaseSDK = { initializeApp, getApps, getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged, getFirestore, doc, setDoc, getDoc, onSnapshot, collection, query, where };
+    </script>
+
+    <style>
+        body { font-family: 'Inter', sans-serif; }
+        /* Custom Markdown Styles for Prose */
+        .prose h1 { font-size: 2.25rem; font-weight: 800; border-bottom: 1px solid #e5e7eb; padding-bottom: 0.5rem; margin-top: 2rem; margin-bottom: 1rem; color: #111827; }
+        .prose h2 { font-size: 1.875rem; font-weight: 700; margin-top: 1.5rem; margin-bottom: 0.75rem; color: #1f2937; }
+        .prose h3 { font-size: 1.5rem; font-weight: 600; margin-top: 1.25rem; margin-bottom: 0.5rem; color: #374151; }
+        .prose p { margin-bottom: 1.25rem; line-height: 1.75; color: #4b5563; }
+        .prose ul { list-style-type: disc; padding-left: 1.5rem; margin-bottom: 1.25rem; }
+        .prose ol { list-style-type: decimal; padding-left: 1.5rem; margin-bottom: 1.25rem; }
+        .prose li { margin-bottom: 0.5rem; }
+        .prose strong { font-weight: 700; color: #111827; }
+        .prose blockquote { border-left: 4px solid #10b981; padding-left: 1rem; font-style: italic; color: #6b7280; margin: 1.5rem 0; }
+        .prose pre { background: #1f2937; color: #f3f4f6; padding: 1rem; border-radius: 0.75rem; overflow-x: auto; margin: 1.5rem 0; }
+        .prose code { font-family: 'JetBrains Mono', monospace; background: #f3f4f6; padding: 0.2rem 0.4rem; border-radius: 0.25rem; font-size: 0.875em; color: #059669; }
+        .prose a { color: #10b981; text-decoration: underline; font-weight: 500; }
+        
+        /* Hide scrollbar */
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    </style>
+</head>
+<body class="bg-stone-50 text-stone-900">
+    <div id="root"></div>
+
+    <!-- React & ReactDOM -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <!-- Babel for JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo, useRef } = React;
+
+        const STORAGE_KEY = 'zenmark_standalone_data';
+        const FIREBASE_CONFIG_KEY = 'zenmark_firebase_config';
+
+        function App() {
+            const [notes, setNotes] = useState([]);
+            const [folders, setFolders] = useState([]);
+            const [activeNoteId, setActiveNoteId] = useState(null);
+            const [activeFolderId, setActiveFolderId] = useState(null);
+            const [activeTag, setActiveTag] = useState(null);
+            const [searchQuery, setSearchQuery] = useState('');
+            const [isPreview, setIsPreview] = useState(false);
+            const [sidebarOpen, setSidebarOpen] = useState(true);
+            const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+            
+            // Firebase State
+            const [user, setUser] = useState(null);
+            const [firebaseConfig, setFirebaseConfig] = useState(null);
+            const [db, setDb] = useState(null);
+            const [auth, setAuth] = useState(null);
+            const [isSyncing, setIsSyncing] = useState(false);
+            const [showConfig, setShowConfig] = useState(false);
+            const [showVersions, setShowVersions] = useState(false);
+            const editorRef = useRef(null);
+
+            // 1. Khởi tạo Firebase từ LocalStorage
+            useEffect(() => {
+                const checkSDK = setInterval(() => {
+                    if (window.FirebaseSDK) {
+                        clearInterval(checkSDK);
+                        const savedConfig = localStorage.getItem(FIREBASE_CONFIG_KEY);
+                        if (savedConfig) {
+                            try {
+                                const config = JSON.parse(savedConfig);
+                                setFirebaseConfig(config);
+                                initFirebase(config);
+                            } catch (e) { console.error("Config lỗi", e); }
+                        }
+                    }
+                }, 100);
+                return () => clearInterval(checkSDK);
+            }, []);
+
+            const initFirebase = (config) => {
+                const { initializeApp, getApps, getAuth, getFirestore, onAuthStateChanged } = window.FirebaseSDK;
+                try {
+                    const apps = getApps();
+                    const app = apps.length > 0 ? apps[0] : initializeApp(config);
+                    const _auth = getAuth(app);
+                    const _db = getFirestore(app);
+                    setAuth(_auth);
+                    setDb(_db);
+                    
+                    onAuthStateChanged(_auth, (u) => {
+                        console.log("Auth State Changed:", u);
+                        setUser(u);
+                    });
+                } catch (e) { 
+                    console.error("Firebase Init Error", e);
+                    // alert("Cấu hình Firebase không hợp lệ!"); 
+                }
+            };
+
+            // 2. Load data (Local hoặc Firebase)
+            useEffect(() => {
+                if (user && db) {
+                    const { doc, onSnapshot } = window.FirebaseSDK;
+                    setIsSyncing(true);
+                    const unsub = onSnapshot(doc(db, "users", user.uid), (docSnap) => {
+                        if (docSnap.exists()) {
+                            const data = docSnap.data();
+                            // Merge logic: ưu tiên dữ liệu mới nhất
+                            setNotes(data.notes || []);
+                            setFolders(data.folders || []);
+                        }
+                        setIsSyncing(false);
+                    });
+                    return () => unsub();
+                } else {
+                    const saved = localStorage.getItem(STORAGE_KEY);
+                    if (saved) {
+                        try {
+                            const data = JSON.parse(saved);
+                            setNotes(data.notes || []);
+                            setFolders(data.folders || []);
+                        } catch (e) { console.error(e); }
+                    }
+                }
+            }, [user, db]);
+
+            // 3. Save data (Local hoặc Firebase) - Auto Sync
+            useEffect(() => {
+                const timeout = setTimeout(() => {
+                    saveData();
+                }, 2000); // 2s sau khi ngừng gõ sẽ tự động lưu
+                return () => clearTimeout(timeout);
+            }, [notes, folders, user, db]);
+
+            const saveData = async () => {
+                if (user && db) {
+                    const { doc, setDoc } = window.FirebaseSDK;
+                    setIsSyncing(true);
+                    try {
+                        await setDoc(doc(db, "users", user.uid), { notes, folders, lastSync: Date.now() });
+                    } catch (e) { console.error("Lỗi sync", e); }
+                    setIsSyncing(false);
+                } else {
+                    localStorage.setItem(STORAGE_KEY, JSON.stringify({ notes, folders }));
+                }
+            };
+
+            // Icons initialization
+            useEffect(() => {
+                lucide.createIcons();
+            }, [sidebarOpen, isPreview, activeNoteId, notes, isMobileMenuOpen, user, isSyncing, showVersions]);
+
+            const handleLogin = async () => {
+                if (!auth) {
+                    setShowConfig(true);
+                    return;
+                }
+                const { GoogleAuthProvider, signInWithPopup } = window.FirebaseSDK;
+                const provider = new GoogleAuthProvider();
+                try {
+                    await signInWithPopup(auth, provider);
+                } catch (e) { console.error(e); }
+            };
+
+            const handleLogout = () => {
+                window.FirebaseSDK.signOut(auth);
+            };
+
+            const saveConfig = (e) => {
+                e.preventDefault();
+                const formData = new FormData(e.target);
+                const config = {
+                    apiKey: formData.get('apiKey'),
+                    authDomain: formData.get('authDomain'),
+                    projectId: formData.get('projectId'),
+                    storageBucket: formData.get('storageBucket'),
+                    messagingSenderId: formData.get('messagingSenderId'),
+                    appId: formData.get('appId')
+                };
+                localStorage.setItem(FIREBASE_CONFIG_KEY, JSON.stringify(config));
+                setFirebaseConfig(config);
+                initFirebase(config);
+                setShowConfig(false);
+            };
+
+            const activeNote = useMemo(() => notes.find(n => n.id === activeNoteId), [notes, activeNoteId]);
+
+            const filteredNotes = useMemo(() => {
+                let result = notes;
+                if (activeFolderId) result = result.filter(n => n.folderId === activeFolderId);
+                if (activeTag) result = result.filter(n => n.tags.includes(activeTag));
+                if (searchQuery) {
+                    const q = searchQuery.toLowerCase();
+                    result = result.filter(n => n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q));
+                }
+                return result.sort((a, b) => b.updatedAt - a.updatedAt);
+            }, [notes, activeFolderId, activeTag, searchQuery]);
+
+            const allTags = useMemo(() => {
+                const tags = new Set();
+                notes.forEach(n => n.tags.forEach(t => tags.add(t)));
+                return Array.from(tags).sort();
+            }, [notes]);
+
+            const createNote = () => {
+                const newNote = {
+                    id: Date.now().toString(),
+                    title: 'Ghi chú mới',
+                    content: '',
+                    folderId: activeFolderId,
+                    tags: [],
+                    versions: [],
+                    createdAt: Date.now(),
+                    updatedAt: Date.now(),
+                };
+                setNotes([newNote, ...notes]);
+                setActiveNoteId(newNote.id);
+                setIsPreview(false);
+                setIsMobileMenuOpen(false);
+            };
+
+            const updateNote = (id, updates) => {
+                setNotes(prev => prev.map(n => {
+                    if (n.id === id) {
+                        const updated = { ...n, ...updates, updatedAt: Date.now() };
+                        return updated;
+                    }
+                    return n;
+                }));
+            };
+
+            const saveVersion = () => {
+                if (!activeNote) return;
+                const newVersion = {
+                    id: Date.now().toString(),
+                    content: activeNote.content,
+                    timestamp: Date.now()
+                };
+                const updatedVersions = [newVersion, ...(activeNote.versions || [])].slice(0, 10); // Giữ tối đa 10 phiên bản
+                updateNote(activeNote.id, { versions: updatedVersions });
+                alert("Đã lưu phiên bản mới!");
+            };
+
+            const restoreVersion = (version) => {
+                if (confirm("Khôi phục về phiên bản này? Nội dung hiện tại sẽ bị thay thế.")) {
+                    updateNote(activeNote.id, { content: version.content });
+                    setShowVersions(false);
+                }
+            };
+
+            const deleteNote = (id) => {
+                if (confirm('Xóa ghi chú này?')) {
+                    setNotes(prev => prev.filter(n => n.id !== id));
+                    if (activeNoteId === id) setActiveNoteId(null);
+                }
+            };
+
+            const createFolder = () => {
+                const name = prompt('Tên thư mục:');
+                if (name) {
+                    setFolders([...folders, { id: Date.now().toString(), name }]);
+                }
+            };
+
+            const handleFormat = (type) => {
+                if (!editorRef.current || !activeNote) return;
+                const textarea = editorRef.current;
+                const start = textarea.selectionStart;
+                const end = textarea.selectionEnd;
+                const text = activeNote.content;
+                const selection = text.substring(start, end);
+
+                let replacement = '';
+                if (type === 'bold') replacement = `**${selection || 'đậm'}**`;
+                if (type === 'italic') replacement = `*${selection || 'nghiêng'}*`;
+                if (type === 'list') replacement = `\n- ${selection || 'mục'}`;
+                if (type === 'link') replacement = `[${selection || 'liên kết'}](https://)`;
+
+                const newContent = text.substring(0, start) + replacement + text.substring(end);
+                updateNote(activeNote.id, { content: newContent });
+            };
+
+            const renderMarkdown = (content) => {
+                if (!content) return { __html: '' };
+                const wikilinkRegex = /\[\[(.*?)\]\]/g;
+                const processed = content.replace(wikilinkRegex, (match, title) => {
+                    return `[${title}](#wikilink-${encodeURIComponent(title)})`;
+                });
+                
+                // Configure marked
+                if (window.marked) {
+                    const parse = typeof window.marked.parse === 'function' ? window.marked.parse : window.marked;
+                    return { __html: parse(processed, { breaks: true, gfm: true }) };
+                }
+                return { __html: processed };
+            };
+
+            const handleLinkClick = (e) => {
+                const href = e.target.getAttribute('href');
+                if (href && href.startsWith('#wikilink-')) {
+                    e.preventDefault();
+                    const title = decodeURIComponent(href.replace('#wikilink-', ''));
+                    const linked = notes.find(n => n.title.toLowerCase() === title.toLowerCase());
+                    if (linked) {
+                        setActiveNoteId(linked.id);
+                        setIsPreview(true);
+                    } else {
+                        if (confirm(`Không tìm thấy "${title}". Tạo mới?`)) {
+                            const newNote = {
+                                id: Date.now().toString(),
+                                title,
+                                content: '',
+                                folderId: activeFolderId,
+                                tags: [],
+                                versions: [],
+                                createdAt: Date.now(),
+                                updatedAt: Date.now(),
+                            };
+                            setNotes([newNote, ...notes]);
+                            setActiveNoteId(newNote.id);
+                            setIsPreview(false);
+                        }
+                    }
+                }
+            };
+
+            const onDragStart = (e, noteId) => {
+                e.dataTransfer.setData("noteId", noteId);
+            };
+
+            const onDrop = (e, folderId) => {
+                e.preventDefault();
+                const noteId = e.dataTransfer.getData("noteId");
+                if (noteId) {
+                    updateNote(noteId, { folderId });
+                }
+            };
+
+            return (
+                <div className="flex h-screen overflow-hidden">
+                    {/* Sidebar Desktop */}
+                    <aside className={`bg-stone-100 border-r border-stone-200 flex-col transition-all duration-300 hidden md:flex ${sidebarOpen ? 'w-64' : 'w-0 opacity-0'}`}>
+                        <SidebarContent 
+                            folders={folders} allTags={allTags} activeFolderId={activeFolderId} activeTag={activeTag}
+                            setActiveFolderId={setActiveFolderId} setActiveTag={setActiveTag} createFolder={createFolder}
+                            searchQuery={searchQuery} setSearchQuery={setSearchQuery}
+                            user={user} handleLogin={handleLogin} handleLogout={handleLogout} isSyncing={isSyncing} setShowConfig={setShowConfig}
+                            onDrop={onDrop} saveData={saveData} firebaseConfig={firebaseConfig}
+                        />
+                    </aside>
+
+                    {/* Mobile Menu */}
+                    {isMobileMenuOpen && (
+                        <div className="fixed inset-0 z-50 bg-black/20 backdrop-blur-sm md:hidden" onClick={() => setIsMobileMenuOpen(false)}>
+                            <aside className="w-64 h-full bg-stone-100 shadow-xl flex flex-col" onClick={e => e.stopPropagation()}>
+                                <SidebarContent 
+                                    folders={folders} allTags={allTags} activeFolderId={activeFolderId} activeTag={activeTag}
+                                    setActiveFolderId={setActiveFolderId} setActiveTag={setActiveTag} createFolder={createFolder}
+                                    searchQuery={searchQuery} setSearchQuery={setSearchQuery}
+                                    user={user} handleLogin={handleLogin} handleLogout={handleLogout} isSyncing={isSyncing} setShowConfig={setShowConfig}
+                                    onDrop={onDrop} saveData={saveData} firebaseConfig={firebaseConfig}
+                                />
+                            </aside>
+                        </div>
+                    )}
+
+                    {/* Note List */}
+                    <main className={`flex-col bg-white border-r border-stone-200 transition-all ${activeNoteId ? 'hidden md:flex w-80' : 'flex w-full md:w-80'}`}>
+                        <div className="p-4 border-b border-stone-200 flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                                <button onClick={() => setIsMobileMenuOpen(true)} className="md:hidden p-1.5 hover:bg-stone-100 rounded">
+                                    <i data-lucide="menu" className="w-5 h-5"></i>
+                                </button>
+                                <h2 className="font-bold text-sm text-stone-500">
+                                    {activeFolderId ? folders.find(f => f.id === activeFolderId)?.name : activeTag ? `#${activeTag}` : 'Tất cả ghi chú'}
+                                </h2>
+                            </div>
+                            <button onClick={createNote} className="p-1.5 bg-emerald-600 text-white rounded-md hover:bg-emerald-700">
+                                <i data-lucide="plus" className="w-4 h-4"></i>
+                            </button>
+                        </div>
+                        <div className="flex-1 overflow-y-auto no-scrollbar">
+                            {filteredNotes.length === 0 ? (
+                                <div className="p-8 text-center text-stone-300 text-xs">Không có ghi chú nào</div>
+                            ) : filteredNotes.map(note => (
+                                <button 
+                                    key={note.id} 
+                                    draggable="true"
+                                    onDragStart={(e) => onDragStart(e, note.id)}
+                                    onClick={() => setActiveNoteId(note.id)} 
+                                    className={`w-full text-left p-4 border-b border-stone-100 transition-colors ${activeNoteId === note.id ? 'bg-emerald-50' : 'hover:bg-stone-50'}`}
+                                >
+                                    <div className="flex justify-between items-center mb-1">
+                                        <h3 className="font-medium text-sm truncate">{note.title || 'Không tiêu đề'}</h3>
+                                        <span onClick={(e) => { e.stopPropagation(); deleteNote(note.id); }} className="text-stone-300 hover:text-red-500"><i data-lucide="trash-2" className="w-3 h-3"></i></span>
+                                    </div>
+                                    <p className="text-xs text-stone-400 line-clamp-2">{note.content || 'Chưa có nội dung...'}</p>
+                                </button>
+                            ))}
+                        </div>
+                    </main>
+
+                    {/* Editor */}
+                    <section className={`flex-1 flex flex-col bg-white ${!activeNoteId ? 'hidden md:flex' : ''}`}>
+                        {!activeNote ? (
+                            <div className="flex-1 flex flex-col items-center justify-center text-stone-300">
+                                <i data-lucide="file-text" className="w-12 h-12 mb-4"></i>
+                                <p>Chọn hoặc tạo ghi chú để bắt đầu</p>
+                            </div>
+                        ) : (
+                            <>
+                                <header className="h-14 border-b border-stone-200 flex items-center justify-between px-4">
+                                    <div className="flex items-center gap-1">
+                                        <button onClick={() => setActiveNoteId(null)} className="md:hidden p-2 hover:bg-stone-100 rounded text-stone-500"><i data-lucide="chevron-left" className="w-4 h-4"></i></button>
+                                        <button onClick={() => setSidebarOpen(!sidebarOpen)} className="hidden md:block p-2 hover:bg-stone-100 rounded text-stone-500"><i data-lucide="menu" className="w-4 h-4"></i></button>
+                                        <div className="h-6 w-[1px] bg-stone-200 mx-2 hidden md:block"></div>
+                                        <button onClick={() => handleFormat('bold')} className="p-2 hover:bg-stone-100 rounded text-stone-500" title="Đậm"><i data-lucide="bold" className="w-4 h-4"></i></button>
+                                        <button onClick={() => handleFormat('italic')} className="p-2 hover:bg-stone-100 rounded text-stone-500" title="Nghiêng"><i data-lucide="italic" className="w-4 h-4"></i></button>
+                                        <button onClick={() => handleFormat('list')} className="p-2 hover:bg-stone-100 rounded text-stone-500" title="Danh sách"><i data-lucide="list" className="w-4 h-4"></i></button>
+                                        <button onClick={() => handleFormat('link')} className="p-2 hover:bg-stone-100 rounded text-stone-500" title="Liên kết"><i data-lucide="link" className="w-4 h-4"></i></button>
+                                        <div className="h-6 w-[1px] bg-stone-200 mx-2"></div>
+                                        <button onClick={saveVersion} className="p-2 hover:bg-stone-100 rounded text-stone-500" title="Lưu phiên bản"><i data-lucide="save" className="w-4 h-4"></i></button>
+                                        <button onClick={() => setShowVersions(true)} className="p-2 hover:bg-stone-100 rounded text-stone-500" title="Lịch sử phiên bản"><i data-lucide="history" className="w-4 h-4"></i></button>
+                                    </div>
+                                    <div className="flex bg-stone-100 p-1 rounded-lg">
+                                        <button onClick={() => setIsPreview(false)} className={`px-3 py-1 text-xs rounded-md ${!isPreview ? 'bg-white shadow-sm text-emerald-600 font-bold' : 'text-stone-500'}`}>Sửa</button>
+                                        <button onClick={() => setIsPreview(true)} className={`px-3 py-1 text-xs rounded-md ${isPreview ? 'bg-white shadow-sm text-emerald-600 font-bold' : 'text-stone-500'}`}>Xem</button>
+                                    </div>
+                                </header>
+                                <div className="px-6 md:px-10 pt-8 pb-4">
+                                    <input type="text" value={activeNote.title} onChange={(e) => updateNote(activeNote.id, { title: e.target.value })} className="w-full text-2xl md:text-3xl font-bold focus:outline-none" placeholder="Tiêu đề" />
+                                    <div className="mt-4 flex items-center gap-2 text-xs text-stone-400">
+                                        <i data-lucide="hash" className="w-3 h-3"></i>
+                                        <input type="text" placeholder="Thêm thẻ (cách nhau bằng dấu phẩy)" value={activeNote.tags.join(', ')} onChange={(e) => updateNote(activeNote.id, { tags: e.target.value.split(',').map(t => t.trim()).filter(Boolean) })} className="focus:outline-none bg-transparent w-full" />
+                                    </div>
+                                </div>
+                                <div className="flex-1 overflow-y-auto px-6 md:px-10 pb-10">
+                                    {!isPreview ? (
+                                        <textarea ref={editorRef} value={activeNote.content} onChange={(e) => updateNote(activeNote.id, { content: e.target.value })} className="w-full h-full resize-none focus:outline-none text-stone-700 leading-relaxed font-mono text-sm" placeholder="Bắt đầu viết Markdown..." />
+                                    ) : (
+                                        <div className="prose prose-stone max-w-none" onClick={handleLinkClick} dangerouslySetInnerHTML={renderMarkdown(activeNote.content)}></div>
+                                    )}
+                                </div>
+                            </>
+                        )}
+                    </section>
+
+                    {/* Firebase Config Modal */}
+                    {showConfig && (
+                        <div className="fixed inset-0 z-[100] bg-stone-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+                            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+                                <div className="p-6 border-b border-stone-100 flex justify-between items-center">
+                                    <h3 className="font-bold text-stone-800">Cấu hình Firebase</h3>
+                                    <button onClick={() => setShowConfig(false)} className="text-stone-400 hover:text-stone-600"><i data-lucide="x" className="w-5 h-5"></i></button>
+                                </div>
+                                <form onSubmit={saveConfig} className="p-6 space-y-4">
+                                    <p className="text-xs text-stone-500 mb-4">Lấy thông tin này từ Firebase Console > Project Settings > General > Your Apps.</p>
+                                    {['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId'].map(field => (
+                                        <div key={field}>
+                                            <label className="block text-[10px] uppercase font-bold text-stone-400 mb-1">{field}</label>
+                                            <input name={field} defaultValue={firebaseConfig?.[field] || ''} required className="w-full px-3 py-2 bg-stone-50 border border-stone-200 rounded-lg text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-none" />
+                                        </div>
+                                    ))}
+                                    <div className="pt-4 flex gap-3">
+                                        <button type="button" onClick={() => setShowConfig(false)} className="flex-1 py-2 text-sm font-medium text-stone-600 hover:bg-stone-50 rounded-lg">Hủy</button>
+                                        <button type="submit" className="flex-1 py-2 text-sm font-bold bg-emerald-600 text-white rounded-lg hover:bg-emerald-700">Lưu cấu hình</button>
+                                    </div>
+                                </form>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Versions Modal */}
+                    {showVersions && activeNote && (
+                        <div className="fixed inset-0 z-[100] bg-stone-900/50 backdrop-blur-sm flex items-center justify-center p-4">
+                            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col max-h-[80vh]">
+                                <div className="p-6 border-b border-stone-100 flex justify-between items-center">
+                                    <h3 className="font-bold text-stone-800">Lịch sử phiên bản: {activeNote.title}</h3>
+                                    <button onClick={() => setShowVersions(false)} className="text-stone-400 hover:text-stone-600"><i data-lucide="x" className="w-5 h-5"></i></button>
+                                </div>
+                                <div className="flex-1 overflow-y-auto p-4 space-y-3">
+                                    {(!activeNote.versions || activeNote.versions.length === 0) ? (
+                                        <p className="text-center text-stone-400 py-10">Chưa có phiên bản nào được lưu.</p>
+                                    ) : activeNote.versions.map(v => (
+                                        <div key={v.id} className="p-3 border border-stone-100 rounded-lg hover:bg-stone-50 transition-colors flex justify-between items-center">
+                                            <div>
+                                                <p className="text-xs font-bold text-stone-600">{new Date(v.timestamp).toLocaleString()}</p>
+                                                <p className="text-[10px] text-stone-400 truncate max-w-[200px]">{v.content.substring(0, 50)}...</p>
+                                            </div>
+                                            <button onClick={() => restoreVersion(v)} className="px-3 py-1 bg-emerald-50 text-emerald-600 text-[10px] font-bold rounded-md hover:bg-emerald-100">Khôi phục</button>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        }
+
+        function SidebarContent({ folders, allTags, activeFolderId, activeTag, setActiveFolderId, setActiveTag, createFolder, searchQuery, setSearchQuery, user, handleLogin, handleLogout, isSyncing, setShowConfig, onDrop, saveData, firebaseConfig }) {
+            return (
+                <div className="flex flex-col h-full">
+                    <div className="p-4 flex items-center justify-between">
+                        <h1 className="font-bold text-lg flex items-center gap-2 text-emerald-600">ZenMark</h1>
+                        <div className="flex gap-1">
+                            <button onClick={() => setShowConfig(true)} className="p-1 hover:bg-stone-200 rounded text-stone-400" title="Cấu hình Firebase"><i data-lucide="settings" className="w-4 h-4"></i></button>
+                            <button onClick={createFolder} className="p-1 hover:bg-stone-200 rounded" title="Thêm thư mục"><i data-lucide="folder-plus" className="w-4 h-4"></i></button>
+                        </div>
+                    </div>
+
+                    {/* User Profile / Login */}
+                    <div className="px-4 mb-4">
+                        {user ? (
+                            <div className="flex items-center justify-between bg-white p-2 rounded-lg border border-stone-200">
+                                <div className="flex items-center gap-2 overflow-hidden">
+                                    {user.photoURL ? (
+                                        <img src={user.photoURL} className="w-6 h-6 rounded-full" />
+                                    ) : (
+                                        <div className="w-6 h-6 rounded-full bg-emerald-100 flex items-center justify-center text-[10px] text-emerald-600 font-bold">
+                                            {user.displayName ? user.displayName.charAt(0) : 'U'}
+                                        </div>
+                                    )}
+                                    <span className="text-[10px] font-medium truncate">{user.displayName || user.email}</span>
+                                </div>
+                                <div className="flex items-center gap-1">
+                                    <button onClick={saveData} className={`p-1 hover:bg-stone-100 rounded text-stone-400 ${isSyncing ? 'animate-spin text-emerald-500' : ''}`} title="Đồng bộ ngay">
+                                        <i data-lucide="refresh-cw" className="w-3 h-3"></i>
+                                    </button>
+                                    <button onClick={handleLogout} className="p-1 hover:bg-stone-100 rounded text-stone-400 hover:text-red-500" title="Đăng xuất"><i data-lucide="log-out" className="w-3 h-3"></i></button>
+                                </div>
+                            </div>
+                        ) : (
+                            !firebaseConfig ? (
+                                <button onClick={() => setShowConfig(true)} className="w-full flex items-center justify-center gap-2 py-2 bg-stone-200 text-stone-600 text-xs font-bold rounded-lg hover:bg-stone-300 transition-colors">
+                                    <i data-lucide="settings" className="w-4 h-4"></i> Cấu hình Sync
+                                </button>
+                            ) : (
+                                <button onClick={handleLogin} className="w-full flex items-center justify-center gap-2 py-2 bg-stone-900 text-white text-xs font-bold rounded-lg hover:bg-stone-800 transition-colors">
+                                    <i data-lucide="cloud" className="w-4 h-4"></i> Đăng nhập Sync
+                                </button>
+                            )
+                        )}
+                    </div>
+
+                    <div className="px-4 mb-4">
+                        <div className="relative">
+                            <i data-lucide="search" className="absolute left-2 top-2.5 w-3.5 h-3.5 text-stone-400"></i>
+                            <input type="text" placeholder="Tìm kiếm..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="w-full pl-7 pr-3 py-1.5 bg-white border border-stone-200 rounded-md text-sm focus:outline-none" />
+                        </div>
+                    </div>
+                    <nav className="flex-1 overflow-y-auto px-2 space-y-1 no-scrollbar">
+                        <button 
+                            onClick={() => { setActiveFolderId(null); setActiveTag(null); }} 
+                            onDragOver={(e) => e.preventDefault()}
+                            onDrop={(e) => onDrop(e, null)}
+                            className={`w-full flex items-center gap-2 px-3 py-2 text-sm rounded-md ${!activeFolderId && !activeTag ? 'bg-stone-200 font-bold' : 'hover:bg-stone-200'}`}
+                        >
+                            <i data-lucide="file-text" className="w-4 h-4"></i> Tất cả ghi chú
+                        </button>
+                        <div className="pt-4 px-3 text-[10px] font-bold text-stone-400 uppercase tracking-wider">Thư mục</div>
+                        {folders.map(f => (
+                            <button 
+                                key={f.id} 
+                                onClick={() => { setActiveFolderId(f.id); setActiveTag(null); }} 
+                                onDragOver={(e) => e.preventDefault()}
+                                onDrop={(e) => onDrop(e, f.id)}
+                                className={`w-full flex items-center gap-2 px-3 py-2 text-sm rounded-md ${activeFolderId === f.id ? 'bg-stone-200 font-bold' : 'hover:bg-stone-200'}`}
+                            >
+                                <i data-lucide="folder" className="w-4 h-4 text-stone-400"></i> {f.name}
+                            </button>
+                        ))}
+                        <div className="pt-4 px-3 text-[10px] font-bold text-stone-400 uppercase tracking-wider">Thẻ</div>
+                        <div className="flex flex-wrap gap-1 px-3 mt-2">
+                            {allTags.map(tag => (
+                                <button key={tag} onClick={() => setActiveTag(tag === activeTag ? null : tag)} className={`px-2 py-0.5 text-[10px] rounded-full border ${activeTag === tag ? 'bg-emerald-100 border-emerald-200 text-emerald-700' : 'bg-white border-stone-200 text-stone-500'}`}>#{tag}</button>
+                            ))}
+                        </div>
+                    </nav>
+                    <div className="p-4 border-t border-stone-200 flex items-center justify-between text-[10px] text-stone-400">
+                        <span>ZenMark v1.2 Pro</span>
+                        {isSyncing && <span className="flex items-center gap-1 text-emerald-500"><i data-lucide="refresh-cw" className="w-2 h-2 animate-spin"></i> Syncing</span>}
+                    </div>
+                </div>
+            );
+        }
+
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
